@@ -62,7 +62,7 @@ export default function Home() {
           filter: `question_id=eq.${questionId}`,
         },
         (payload) => {
-          const choice = payload.new.choice;
+          const choice = payload.new.choice as Choice;
           if (choice === "A" || choice === "B") {
             setCurrentCounts((previous) => ({
               ...previous,
