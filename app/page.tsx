@@ -65,7 +65,8 @@ export default function Home() {
     }
     const counts = { A: 0, B: 0 };
     for (const vote of data ?? []) {
-      if (vote.choice === "A" || vote.choice === "B") counts[vote.choice] += 1;
+      if (vote.choice === "A") counts.A += 1;
+      else if (vote.choice === "B") counts.B += 1;
     }
     setRevealedCounts(counts);
     setRevealing(false);
