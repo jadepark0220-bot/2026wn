@@ -74,7 +74,7 @@ export default function Home() {
           return;
         }
       } else {
-        setError("투표가 저장되지 않았습니다. 인터넷 연결을 확인하고 다시 시도해 주세요.");
+        setError(`투표 저장 오류: ${insertError.message} (코드: ${insertError.code ?? "없음"})`);
         setBusy(false);
         return;
       }
