@@ -1,22 +1,89 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { questions } from "@/lib/questions";
+import { supabase } from "@/lib/supabase";
 
-type VoteMap = Record<number, "A" | "B">;
+type Choice = "A" | "B";
+type VoteMap = Record<number, Choice>;
+type ResultMap = Record<number, { A: number; B: number }>;
 
 export default function Home() {
   const [step, setStep] = useState(-1);
-  const [votes, setVotes] = useState<VoteMap>({});
   const [busy, setBusy] = useState(false);
+  const [voterId, setVoterId] = useState("");
+  const [results, setResults] = useState<ResultMap>({});
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    let id = window.localStorage.getItem("our-year-voter-id");
+    if (!id) {
+      id = window.crypto.randomUUID();
+      window.localStorage.setItem("our-year-voter-id", id);
+    }
+    setVoterId(id);
+  }, []);
 
   const current = questions[step];
 
-  async function choose(choice: "A" | "B") {
-    if (!current || busy) return;
+  async function loadResults() {
+    const { data, error: fetchError } = await supabase
+      .from("votes")
+      .select("question_id, choice");
+
+    if (fetchError) {
+      setError("투표 결과를 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.");
+      return;
+    }
+
+    const counts: ResultMap = {};
+    for (const question of questions) counts[question.id] = { A: 0, B: 0 };
+    for (const vote of data ?? []) {
+      const questionId = Number(vote.question_id);
+      const choice = vote.choice as Choice;
+      if (counts[questionId] && (choice === "A" || choice === "B")) {
+        counts[questionId][choice] += 1;
+      }
+    }
+    setResults(counts);
+  }
+
+  async function choose(choice: Choice) {
+    if (!current || busy || !voterId) return;
     setBusy(true);
-    setVotes(v => ({ ...v, [current.id]: choice }));
-    window.setTimeout(() => setStep(s => s + 1), 260);
+    setError("");
+
+    const { error: insertError } = await supabase.from("votes").insert({
+      question_id: current.id,
+      voter_id: voterId,
+      choice,
+    });
+
+    if (insertError) {
+      if (insertError.code === "23505") {
+        const { data: existingVote, error: readError } = await supabase
+          .from("votes")
+          .select("choice")
+          .eq("question_id", current.id)
+          .eq("voter_id", voterId)
+          .maybeSingle();
+
+        if (readError || !existingVote) {
+          setError("이미 참여한 투표를 확인하지 못했습니다. 다시 시도해 주세요.");
+          setBusy(false);
+          return;
+        }
+      } else {
+        setError("투표가 저장되지 않았습니다. 인터넷 연결을 확인하고 다시 시도해 주세요.");
+        setBusy(false);
+        return;
+      }
+    }
+
+    if (step === questions.length - 1) {
+      await loadResults();
+    }
+    setStep((value) => value + 1);
     setBusy(false);
   }
 
@@ -40,7 +107,7 @@ export default function Home() {
         <a className="brand dark" href="/">OUR YEAR, OUR STORY</a>
         <span className="counter">{String(step + 1).padStart(2,"0")} <i>/ 06</i></span>
       </header>
-      <div className="progress"><span style={{width: `${((step)/6)*100}%`}} /></div>
+      <div className="progress"><span style={{width: `${(step/6)*100}%`}} /></div>
       <section className="question-wrap">
         <p className="eyebrow">{current.round}</p>
         <h2>{current.title}</h2><p className="question-sub">{current.subtitle}</p>
@@ -50,7 +117,7 @@ export default function Home() {
             const image = isA ? current.aImage : current.bImage;
             const title = isA ? current.a : current.b;
             const sub = isA ? current.aSub : current.bSub;
-            return <button className="choice-card" key={choice} disabled={busy} onClick={() => choose(choice)}>
+            return <button className="choice-card" key={choice} disabled={busy || !voterId} onClick={() => choose(choice)}>
               <div className="choice-image" style={{backgroundImage:`url("${image}")`}} />
               <span className="choice-label">{choice}</span>
               <div className="choice-text"><strong>{title}</strong><span>{sub}</span></div>
@@ -58,6 +125,7 @@ export default function Home() {
             </button>;
           })}
         </div>
+        {error && <p role="alert" style={{color:"#b33",marginTop:18}}>{error}</p>}
         <div className="question-foot"><span>ONE QUESTION AT A TIME</span><span>직감으로 선택해 보세요</span></div>
       </section>
     </main>
@@ -71,8 +139,25 @@ export default function Home() {
         <div className="finish-copy"><p className="eyebrow">A YEAR MADE BETTER TOGETHER</p><h1>올해,<br/><em>당신 덕분에!</em></h1><p>각자의 자리에서 애쓴 우리 모두에게<br/>따뜻한 박수를 보냅니다.</p></div>
       </section>
       <section className="results-section">
+        <div className="results-heading"><h2>우리들의 선택</h2><span>함께 모인 투표 결과</span></div>
+        {error && <p role="alert" style={{color:"#b33"}}>{error}</p>}
+        <div className="result-list">
+          {questions.map((question) => {
+            const count = results[question.id] ?? { A: 0, B: 0 };
+            const total = count.A + count.B;
+            const aPercent = total ? Math.round((count.A / total) * 100) : 0;
+            const bPercent = total ? 100 - aPercent : 0;
+            return <div className="result-row" key={question.id}>
+              <div className="result-title"><span>{String(question.id).padStart(2,"0")}</span><strong>{question.title}</strong><small>총 {total}명</small></div>
+              <div className="result-percent"><span>A · {question.a}</span><b>{aPercent}% ({count.A})</b></div>
+              <div className="bar"><span style={{width:`${aPercent}%`}} /></div>
+              <div className="result-percent"><span>B · {question.b}</span><b>{bPercent}% ({count.B})</b></div>
+              <div className="bar"><span style={{width:`${bPercent}%`,background:"#758477"}} /></div>
+            </div>;
+          })}
+        </div>
         <div className="closing-note"><span>✳</span><p>정답보다 소중한 건 함께한 시간.<br/><b>올 한 해, 정말 수고 많으셨습니다.</b></p></div>
-        <button className="restart-button" onClick={() => { setVotes({}); setStep(-1); }}>처음으로 돌아가기 ↗</button>
+        <button className="restart-button" onClick={() => { setError(""); setStep(-1); }}>처음으로 돌아가기 ↗</button>
       </section>
     </main>
   );
