@@ -14,8 +14,7 @@ export default function Home() {
   const [voterId, setVoterId] = useState("");
   const [results, setResults] = useState<ResultMap>({});
   const [error, setError] = useState("");
-  const [revealedCounts, setRevealedCounts] = useState<{ A: number; B: number } | null>(null);
-  const [revealing, setRevealing] = useState(false);
+  const [currentCounts, setCurrentCounts] = useState<{ A: number; B: number }>({ A: 0, B: 0 });
 
   useEffect(() => {
     let id = window.localStorage.getItem("our-year-voter-id");
@@ -27,6 +26,58 @@ export default function Home() {
   }, []);
 
   const current = questions[step];
+
+  useEffect(() => {
+    if (step < 0 || step >= questions.length) return;
+
+    const questionId = questions[step].id;
+    let active = true;
+
+    async function fetchCurrentCounts() {
+      const { data, error: fetchError } = await supabase
+        .from("votes")
+        .select("choice")
+        .eq("question_id", questionId);
+
+      if (fetchError || !active) return;
+
+      const counts = { A: 0, B: 0 };
+      for (const vote of data ?? []) {
+        if (vote.choice === "A") counts.A += 1;
+        else if (vote.choice === "B") counts.B += 1;
+      }
+      setCurrentCounts(counts);
+    }
+
+    fetchCurrentCounts();
+
+    const channel = supabase
+      .channel(`question-votes-${questionId}`)
+      .on(
+        "postgres_changes",
+        {
+          event: "INSERT",
+          schema: "public",
+          table: "votes",
+          filter: `question_id=eq.${questionId}`,
+        },
+        (payload) => {
+          const choice = payload.new.choice;
+          if (choice === "A" || choice === "B") {
+            setCurrentCounts((previous) => ({
+              ...previous,
+              [choice]: previous[choice] + 1,
+            }));
+          }
+        }
+      )
+      .subscribe();
+
+    return () => {
+      active = false;
+      void supabase.removeChannel(channel);
+    };
+  }, [step]);
 
   async function loadResults() {
     const { data, error: fetchError } = await supabase
@@ -50,33 +101,11 @@ export default function Home() {
     setResults(counts);
   }
 
-  async function revealCurrentResults() {
-    if (!current || revealing) return;
-    setRevealing(true);
-    setError("");
-    const { data, error: resultError } = await supabase
-      .from("votes")
-      .select("choice")
-      .eq("question_id", current.id);
-    if (resultError) {
-      setError(`결과를 불러오지 못했습니다: ${resultError.message}`);
-      setRevealing(false);
-      return;
-    }
-    const counts = { A: 0, B: 0 };
-    for (const vote of data ?? []) {
-      if (vote.choice === "A") counts.A += 1;
-      else if (vote.choice === "B") counts.B += 1;
-    }
-    setRevealedCounts(counts);
-    setRevealing(false);
-  }
 
   async function choose(choice: Choice) {
     if (!current || busy || !voterId) return;
     setBusy(true);
     setError("");
-    setRevealedCounts(null);
 
     const { error: insertError } = await supabase.from("votes").insert({
       question_id: current.id,
@@ -146,12 +175,11 @@ export default function Home() {
               <div className="choice-image" style={{backgroundImage:`url("${image}")`}} />
               <span className="choice-label">{choice}</span>
               <div className="choice-text"><strong>{title}</strong><span>{sub}</span></div>
-              {revealedCounts && <span className="choice-label" style={{left: "auto", right: 16, top: 16, background: "rgba(255,255,255,.94)", color: "#222", padding: "8px 12px", borderRadius: 20, fontWeight: 700}}>{revealedCounts[choice]}명</span>}
+              <span className="choice-label" style={{left: "auto", right: 16, top: 16, background: "rgba(255,255,255,.94)", color: "#222", padding: "8px 12px", borderRadius: 20, fontWeight: 700}}>{currentCounts[choice]}명</span>
               <span className="choose-arrow">↗</span>
             </button>;
           })}
         </div>
-        <button type="button" className="restart-button" style={{marginTop: 22}} onClick={revealCurrentResults} disabled={revealing}>{revealing ? "결과 확인 중..." : revealedCounts ? "결과 새로고침" : "결과 공개"}</button>
         {error && <p role="alert" style={{color:"#b33",marginTop:18}}>{error}</p>}
         <div className="question-foot"><span>ONE QUESTION AT A TIME</span><span>직감으로 선택해 보세요</span></div>
       </section>
